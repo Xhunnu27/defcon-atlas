@@ -1,0 +1,37 @@
+{
+  "name": "defcon-atlas",
+  "version": "0.0.1",
+  "private": true,
+  "description": "DEFCON ATLAS — Nuclear Escalation Risk Intelligence Platform",
+  "scripts": {
+    "dev": "pnpm --filter=web dev & pnpm --filter=api dev",
+    "build": "pnpm --filter=web build && pnpm --filter=api build",
+    "lint": "pnpm --filter=web lint && pnpm --filter=api lint",
+    "typecheck": "pnpm --filter=web typecheck && pnpm --filter=api typecheck",
+    "test": "pnpm --filter=web test && pnpm --filter=api test",
+    "db:init": "pnpm --filter=feature-store db:init",
+    "db:migrate": "pnpm --filter=feature-store db:migrate",
+    "ingest:daily": "pnpm --filter=ingest ingest:daily",
+    "ingest:backfill": "pnpm --filter=ingest ingest:backfill",
+    "neri:compute": "pnpm --filter=indicators neri:compute",
+    "backtest": "pnpm --filter=indicators backtest",
+    "validate-sources": "python scripts/validate_sources.py",
+    "docs:build": "pnpm --filter=docs docs:build",
+    "docker:up": "docker-compose up -d",
+    "docker:down": "docker-compose down",
+    "docker:logs": "docker-compose logs -f"
+  },
+  "devDependencies": {
+    "@types/node": "^20.10.0",
+    "typescript": "^5.3.0",
+    "eslint": "^8.55.0",
+    "prettier": "^3.1.0",
+    "husky": "^8.0.3",
+    "lint-staged": "^15.1.0"
+  },
+  "engines": {
+    "node": ">=20.0.0",
+    "pnpm": ">=8.0.0"
+  },
+  "packageManager": "pnpm@8.15.0"
+}
