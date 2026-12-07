@@ -73,7 +73,7 @@ async def fetch_gdelt_events(date: str | None = None) -> list[dict]:
     logger = get_logger()
 
     if date is None:
-        date = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y%mDD")
+        date = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y%m%d")
 
     url = f"{settings.gdelt_base_url}/v2/events/{date}.export.CSV.zip"
     logger.info(f"Fetching GDELT events for {date} from {url}")
@@ -215,13 +215,18 @@ async def fetch_fred_series(series_ids: list[str]) -> list[dict]:
 # ============================================================================
 
 @task
-async def normalize_gdelt_events(raw_events: list[dict], source_id: str) -> list[dict]:
+async def normalize_gdelt_events(raw_events: list[dict], source_id: str, raw_event_map: dict[str, uuid.UUID]) -> list[dict]:
     """Normalize GDELT events to unified schema."""
     logger = get_logger()
     normalized = []
 
     for raw in raw_events:
         try:
+            content_hash = compute_content_hash(raw)
+            raw_event_id = raw_event_map.get(content_hash)
+            if not raw_event_id:
+                logger.warning(f"No raw_event_id found for GDELT event {raw.get('GLOBALEVENTID')}")
+                continue
             # Parse timestamp
             sql_date = raw.get("SQLDATE", "")
             if len(sql_date) == 8:
@@ -307,6 +312,7 @@ async def normalize_gdelt_events(raw_events: list[dict], source_id: str) -> list
                 "indicator_tags": indicator_tags,
                 "credibility_score": 0.7,  # GDELT baseline
                 "corroboration_count": int(raw.get("NumSources", 1)),
+                "raw_event_id": raw_event_id,
             })
         except Exception as e:
             logger.warning(f"Failed to normalize GDELT event: {e}")
@@ -317,7 +323,7 @@ async def normalize_gdelt_events(raw_events: list[dict], source_id: str) -> list
 
 
 @task
-async def normalize_rss_entries(raw_entries: list[dict], source_id: str, source_config: dict) -> list[dict]:
+async def normalize_rss_entries(raw_entries: list[dict], source_id: str, source_config: dict, raw_event_map: dict[str, uuid.UUID]) -> list[dict]:
     """Normalize RSS entries to unified schema."""
     logger = get_logger()
     normalized = []
@@ -327,6 +333,11 @@ async def normalize_rss_entries(raw_entries: list[dict], source_id: str, source_
 
     for raw in raw_entries:
         try:
+            content_hash = compute_content_hash(raw)
+            raw_event_id = raw_event_map.get(content_hash)
+            if not raw_event_id:
+                logger.warning(f"No raw_event_id found for RSS entry {raw.get('link')}")
+                continue
             # Parse timestamp
             published = raw.get("published", "")
             event_ts = datetime.now(timezone.utc)
@@ -406,6 +417,7 @@ async def normalize_rss_entries(raw_entries: list[dict], source_id: str, source_
                 "indicator_tags": indicator_tags,
                 "credibility_score": base_credibility,
                 "corroboration_count": 1,
+                "raw_event_id": raw_event_id,
             })
         except Exception as e:
             logger.warning(f"Failed to normalize RSS entry: {e}")
@@ -416,13 +428,18 @@ async def normalize_rss_entries(raw_entries: list[dict], source_id: str, source_
 
 
 @task
-async def normalize_cisa_kev(raw_vulns: list[dict], source_id: str) -> list[dict]:
+async def normalize_cisa_kev(raw_vulns: list[dict], source_id: str, raw_event_map: dict[str, uuid.UUID]) -> list[dict]:
     """Normalize CISA KEV entries."""
     logger = get_logger()
     normalized = []
 
     for raw in raw_vulns:
         try:
+            content_hash = compute_content_hash(raw)
+            raw_event_id = raw_event_map.get(content_hash)
+            if not raw_event_id:
+                logger.warning(f"No raw_event_id found for CISA KEV {raw.get('cveID')}")
+                continue
             # Parse date added
             date_added = raw.get("dateAdded", "")
             event_ts = datetime.now(timezone.utc)
@@ -450,6 +467,7 @@ async def normalize_cisa_kev(raw_vulns: list[dict], source_id: str) -> list[dict
                 "indicator_tags": ["cyber_ci"],
                 "credibility_score": 0.95,
                 "corroboration_count": 1,
+                "raw_event_id": raw_event_id,
             })
         except Exception as e:
             logger.warning(f"Failed to normalize CISA KEV: {e}")
@@ -460,7 +478,7 @@ async def normalize_cisa_kev(raw_vulns: list[dict], source_id: str) -> list[dict
 
 
 @task
-async def normalize_fred_observations(raw_obs: list[dict], source_id: str) -> list[dict]:
+async def normalize_fred_observations(raw_obs: list[dict], source_id: str, raw_event_map: dict[str, uuid.UUID]) -> list[dict]:
     """Normalize FRED observations."""
     logger = get_logger()
     normalized = []
@@ -473,6 +491,11 @@ async def normalize_fred_observations(raw_obs: list[dict], source_id: str) -> li
 
     for raw in raw_obs:
         try:
+            content_hash = compute_content_hash(raw)
+            raw_event_id = raw_event_map.get(content_hash)
+            if not raw_event_id:
+                logger.warning(f"No raw_event_id found for FRED observation {raw.get('series_id')}_{raw.get('date')}")
+                continue
             date_str = raw.get("date", "")
             event_ts = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=timezone.utc)
             value = raw.get("value", ".")
@@ -509,6 +532,7 @@ async def normalize_fred_observations(raw_obs: list[dict], source_id: str) -> li
                 "indicator_tags": indicator_tags,
                 "credibility_score": 0.99,
                 "corroboration_count": 1,
+                "raw_event_id": raw_event_id,
             })
         except Exception as e:
             logger.warning(f"Failed to normalize FRED observation: {e}")
@@ -523,10 +547,10 @@ async def normalize_fred_observations(raw_obs: list[dict], source_id: str) -> li
 # ============================================================================
 
 @task
-async def store_raw_events(source_id: str, raw_events: list[dict]) -> list[str]:
-    """Store raw events in raw zone with content hashes."""
+async def store_raw_events(source_id: str, raw_events: list[dict]) -> list[dict]:
+    """Store raw events in raw zone with content hashes. Returns list of {content_hash, raw_event_id}."""
     logger = get_logger()
-    stored_hashes = []
+    stored = []
 
     async with get_session() as session:
         for raw in raw_events:
@@ -536,8 +560,9 @@ async def store_raw_events(source_id: str, raw_events: list[dict]) -> list[str]:
             existing = await session.execute(
                 select(RawEvent).where(RawEvent.content_hash == content_hash)
             )
-            if existing.scalar_one_or_none():
-                stored_hashes.append(content_hash)
+            existing_event = existing.scalar_one_or_none()
+            if existing_event:
+                stored.append({"content_hash": content_hash, "raw_event_id": existing_event.id})
                 continue
 
             # Parse event timestamp if available
@@ -563,12 +588,13 @@ async def store_raw_events(source_id: str, raw_events: list[dict]) -> list[str]:
                 language=raw.get("language", "en"),
             )
             session.add(raw_event)
-            stored_hashes.append(content_hash)
+            await session.flush()  # Get the ID
+            stored.append({"content_hash": content_hash, "raw_event_id": raw_event.id})
 
         await session.commit()
 
-    logger.info(f"Stored {len(stored_hashes)} raw events for {source_id}")
-    return stored_hashes
+    logger.info(f"Stored {len(stored)} raw events for {source_id}")
+    return stored
 
 
 @task
@@ -591,6 +617,7 @@ async def store_normalized_events(normalized_events: list[dict]) -> int:
                     continue
 
             norm_event = NormalizedEvent(
+                raw_event_id=norm["raw_event_id"],
                 source_id=norm["source_id"],
                 external_id=norm.get("external_id"),
                 timestamp=norm["timestamp"],
@@ -703,8 +730,9 @@ async def daily_ingestion_flow(date: str | None = None) -> dict[str, int]:
     # --- GDELT Events ---
     try:
         gdelt_raw = await fetch_gdelt_events(date)
-        await store_raw_events("gdelt_events", gdelt_raw)
-        gdelt_norm = await normalize_gdelt_events(gdelt_raw, "gdelt_events")
+        gdelt_stored = await store_raw_events("gdelt_events", gdelt_raw)
+        gdelt_raw_map = {item["content_hash"]: item["raw_event_id"] for item in gdelt_stored}
+        gdelt_norm = await normalize_gdelt_events(gdelt_raw, "gdelt_events", gdelt_raw_map)
         stored = await store_normalized_events(gdelt_norm)
         await update_source_health("gdelt_events", stored)
         results["gdelt_events"] = stored
@@ -724,13 +752,14 @@ async def daily_ingestion_flow(date: str | None = None) -> dict[str, int]:
     for source_id, feed_url in rss_sources:
         try:
             rss_raw = await fetch_rss_feed(source_id, feed_url)
-            await store_raw_events(source_id, rss_raw)
+            rss_stored = await store_raw_events(source_id, rss_raw)
+            rss_raw_map = {item["content_hash"]: item["raw_event_id"] for item in rss_stored}
             # Get source config for state_media_flag
             async with get_session() as session:
                 src = await session.execute(select(Source).where(Source.id == source_id))
                 src_obj = src.scalar_one_or_none()
                 config = src_obj.config if src_obj else {}
-            rss_norm = await normalize_rss_entries(rss_raw, source_id, config)
+            rss_norm = await normalize_rss_entries(rss_raw, source_id, config, rss_raw_map)
             stored = await store_normalized_events(rss_norm)
             await update_source_health(source_id, stored)
             results[source_id] = stored
@@ -742,8 +771,9 @@ async def daily_ingestion_flow(date: str | None = None) -> dict[str, int]:
     # --- CISA KEV ---
     try:
         cisa_raw = await fetch_cisa_kev()
-        await store_raw_events("cisa_kev", cisa_raw)
-        cisa_norm = await normalize_cisa_kev(cisa_raw, "cisa_kev")
+        cisa_stored = await store_raw_events("cisa_kev", cisa_raw)
+        cisa_raw_map = {item["content_hash"]: item["raw_event_id"] for item in cisa_stored}
+        cisa_norm = await normalize_cisa_kev(cisa_raw, "cisa_kev", cisa_raw_map)
         stored = await store_normalized_events(cisa_norm)
         await update_source_health("cisa_kev", stored)
         results["cisa_kev"] = stored
@@ -756,8 +786,9 @@ async def daily_ingestion_flow(date: str | None = None) -> dict[str, int]:
     try:
         fred_series = ["VIXCLS", "GOLDAMGBD228NLBM", "DGS10"]
         fred_raw = await fetch_fred_series(fred_series)
-        await store_raw_events("fred", fred_raw)
-        fred_norm = await normalize_fred_observations(fred_raw, "fred")
+        fred_stored = await store_raw_events("fred", fred_raw)
+        fred_raw_map = {item["content_hash"]: item["raw_event_id"] for item in fred_stored}
+        fred_norm = await normalize_fred_observations(fred_raw, "fred", fred_raw_map)
         stored = await store_normalized_events(fred_norm)
         await update_source_health("fred", stored)
         results["fred"] = stored
@@ -785,8 +816,9 @@ async def backfill_gdelt_flow(start_date: str, end_date: str) -> dict:
         date_str = current.strftime("%Y%m%d")
         try:
             gdelt_raw = await fetch_gdelt_events(date_str)
-            await store_raw_events("gdelt_events", gdelt_raw)
-            gdelt_norm = await normalize_gdelt_events(gdelt_raw, "gdelt_events")
+            gdelt_stored = await store_raw_events("gdelt_events", gdelt_raw)
+            gdelt_raw_map = {item["content_hash"]: item["raw_event_id"] for item in gdelt_stored}
+            gdelt_norm = await normalize_gdelt_events(gdelt_raw, "gdelt_events", gdelt_raw_map)
             stored = await store_normalized_events(gdelt_norm)
             total += stored
             logger.info(f"Backfilled {date_str}: {stored} events")
